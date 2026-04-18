@@ -30,8 +30,6 @@ os.environ.setdefault("CHROMA_TELEMETRY", "off")
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 
-from sentence_transformers import SentenceTransformer
-
 
 EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_COLLECTION_NAME = "knowledge_base"
@@ -47,6 +45,7 @@ class IndexConfig:
     embedding_model_name: str = EMBEDDING_MODEL_NAME
     chunk_size_words: int = 220
     chunk_overlap_words: int = 40
+    verbose: bool = False
 
 
 def parse_document(file_path: Path) -> Tuple[Dict[str, str], str]:
@@ -83,7 +82,9 @@ def build_splitter(chunk_size_words: int, chunk_overlap_words: int) -> Recursive
     )
 
 
-def get_embedding_model(model_name: str) -> SentenceTransformer:
+def get_embedding_model(model_name: str):
+    from sentence_transformers import SentenceTransformer
+
     return SentenceTransformer(model_name, device="cpu")
 
 
@@ -117,7 +118,7 @@ def build_chunk_records(config: IndexConfig) -> List[Dict[str, object]]:
 
         total_chunks = len(split_docs)
         for chunk_index, chunk in enumerate(split_docs, start=1):
-            start_index = int(chunk.metadata.get("start_index", 0))
+            start_index = max(0, int(chunk.metadata.get("start_index", 0)))
             records.append(
                 {
                     "id": f"{file_path.stem}:{chunk_index:04d}",
@@ -201,7 +202,11 @@ def lexical_title_search(config: IndexConfig, query: str, limit: int) -> List[Di
 
 def create_or_replace_index(config: IndexConfig, recreate: bool = True) -> dict:
     if recreate and config.persist_directory.exists():
-        shutil.rmtree(config.persist_directory)
+        for child in config.persist_directory.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
 
     config.persist_directory.mkdir(parents=True, exist_ok=True)
     records = build_chunk_records(config)
@@ -209,6 +214,8 @@ def create_or_replace_index(config: IndexConfig, recreate: bool = True) -> dict:
         raise ValueError(f"No documents found in {config.knowledge_base_dir.resolve()}")
 
     collection = get_collection(config)
+    if config.verbose:
+        print(f"Loading embedding model: {config.embedding_model_name}", flush=True)
     embedding_model = get_embedding_model(config.embedding_model_name)
     embeddings = embedding_model.encode(
         [record["text"] for record in records],
@@ -238,16 +245,28 @@ def search_index(config: IndexConfig, query: str, limit: int = 5) -> List[Dict[s
             f"Chroma index directory does not exist: {config.persist_directory.resolve()}"
         )
 
-    lexical_results = lexical_title_search(config=config, query=query, limit=limit)
+    normalized_query = str(query)
+
+    lexical_results = lexical_title_search(config=config, query=normalized_query, limit=limit)
     lexical_ids = {item["id"] for item in lexical_results}
 
     collection = get_collection(config)
+    if config.verbose:
+        print(f"Loading embedding model: {config.embedding_model_name}", flush=True)
     embedding_model = get_embedding_model(config.embedding_model_name)
-    query_embedding = embedding_model.encode(
-        query,
-        normalize_embeddings=True,
-        show_progress_bar=False,
-    ).tolist()
+    try:
+        query_embedding = embedding_model.encode(
+            [normalized_query],
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )[0].tolist()
+    except TypeError:
+        # Some dependency combinations are picky about singleton query inputs.
+        query_embedding = embedding_model.encode(
+            normalized_query,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        ).tolist()
 
     results = collection.query(
         query_embeddings=[query_embedding],
@@ -307,6 +326,7 @@ def make_config_from_args(args: argparse.Namespace) -> IndexConfig:
         embedding_model_name=args.embedding_model,
         chunk_size_words=getattr(args, "chunk_size_words", 220),
         chunk_overlap_words=getattr(args, "chunk_overlap_words", 40),
+        verbose=getattr(args, "verbose", False),
     )
 
 

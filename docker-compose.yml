@@ -1,0 +1,49 @@
+services:
+  model-cache:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /app
+    environment:
+      HF_HOME: /app/.hf-cache
+    volumes:
+      - ./.hf-cache:/app/.hf-cache
+    command:
+      [
+        "python",
+        "-c",
+        "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu')",
+      ]
+    profiles: ["setup"]
+
+  indexer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /app
+    environment:
+      HF_HOME: /app/.hf-cache
+    volumes:
+      - ./data:/app/data
+      - ./chroma_db:/app/chroma_db
+      - ./.hf-cache:/app/.hf-cache
+    command: ["python", "main.py", "build"]
+    profiles: ["setup"]
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /app
+    env_file:
+      - .env
+    environment:
+      HF_HOME: /app/.hf-cache
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5.4-mini}
+    volumes:
+      - ./data:/app/data
+      - ./chroma_db:/app/chroma_db
+      - ./.hf-cache:/app/.hf-cache
+    command: ["python", "-m", "src.secure_rag_pipeline", "repl", "--execute-openai-call"]
+    stdin_open: true
+    tty: true
